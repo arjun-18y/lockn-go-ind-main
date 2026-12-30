@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 280" role="img" aria-labelledby="title">
+  <title id="title">LockNGo</title>
+  <rect x="16" y="16" width="248" height="248" rx="50" fill="#142033"/>
+  <circle cx="140" cy="104" r="48" fill="#B9FF28"/>
+  <path d="M111 143h58l25 91H86z" fill="#B9FF28"/>
+  <text x="302" y="203" fill="#142033" font-family="Arial Black, Arial, sans-serif" font-size="164" font-weight="900" letter-spacing="-9">LOCKNGO</text>
+</svg>

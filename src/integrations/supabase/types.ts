@@ -161,6 +161,48 @@ export type Database = {
         }
         Relationships: []
       }
+      contact_messages: {
+        Row: {
+          category: "message" | "complaint"
+          booking_id: string | null
+          complaint_status: "submitted" | "in_progress" | "resolved" | null
+          created_at: string
+          email: string
+          id: string
+          message: string
+          name: string
+          status: "new" | "read"
+          subject: string
+          user_id: string | null
+        }
+        Insert: {
+          category?: "message" | "complaint"
+          booking_id?: string | null
+          complaint_status?: "submitted" | "in_progress" | "resolved" | null
+          created_at?: string
+          email: string
+          id?: string
+          message: string
+          name: string
+          status?: "new" | "read"
+          subject: string
+          user_id?: string | null
+        }
+        Update: {
+          category?: "message" | "complaint"
+          booking_id?: string | null
+          complaint_status?: "submitted" | "in_progress" | "resolved" | null
+          created_at?: string
+          email?: string
+          id?: string
+          message?: string
+          name?: string
+          status?: "new" | "read"
+          subject?: string
+          user_id?: string | null
+        }
+        Relationships: []
+      }
       incidents: {
         Row: {
           created_at: string
@@ -330,8 +372,12 @@ export type Database = {
           location: string
           longitude: number | null
           name: string
+          opens_at: string
+          closes_at: string
+          timezone: string
           platform_info: string | null
           state: string
+          station_code: string | null
           total_lockers: number
           updated_at: string
         }
@@ -345,8 +391,12 @@ export type Database = {
           location: string
           longitude?: number | null
           name: string
+          opens_at?: string
+          closes_at?: string
+          timezone?: string
           platform_info?: string | null
           state: string
+          station_code?: string | null
           total_lockers?: number
           updated_at?: string
         }
@@ -360,11 +410,27 @@ export type Database = {
           location?: string
           longitude?: number | null
           name?: string
+          opens_at?: string
+          closes_at?: string
+          timezone?: string
           platform_info?: string | null
           state?: string
+          station_code?: string | null
           total_lockers?: number
           updated_at?: string
         }
+        Relationships: []
+      }
+      booking_email_deliveries: {
+        Row: { id: string; booking_id: string; booking_status: string; delivery_status: string; attempts: number; created_at: string; updated_at: string }
+        Insert: { id?: string; booking_id: string; booking_status: string; delivery_status: string; attempts?: number; created_at?: string; updated_at?: string }
+        Update: { id?: string; booking_id?: string; booking_status?: string; delivery_status?: string; attempts?: number; created_at?: string; updated_at?: string }
+        Relationships: []
+      }
+      booking_reminder_deliveries: {
+        Row: { id: string; booking_id: string; reminder_type: string; scheduled_for: string; delivery_status: string; attempts: number; created_at: string; updated_at: string }
+        Insert: { id?: string; booking_id: string; reminder_type: string; scheduled_for: string; delivery_status: string; attempts?: number; created_at?: string; updated_at?: string }
+        Update: { id?: string; booking_id?: string; reminder_type?: string; scheduled_for?: string; delivery_status?: string; attempts?: number; created_at?: string; updated_at?: string }
         Relationships: []
       }
       user_roles: {
@@ -413,24 +479,33 @@ export type Database = {
         }
         Returns: boolean
       }
+      can_access_customer_dashboard: {
+        Args: { p_user_id: string }
+        Returns: boolean
+      }
+      is_valid_station_booking_window: {
+        Args: { p_station_id: string; p_start_time: string; p_end_time: string }
+        Returns: boolean
+      }
+      admin_set_booking_status: {
+        Args: { p_booking_id: string; p_status: string }
+        Returns: undefined
+      }
+      get_available_lockers: {
+        Args: { p_station_id: string; p_start_time: string; p_end_time: string }
+        Returns: { id: string; station_id: string; locker_number: string; size: string; status: string; hourly_rate: number; daily_rate: number }[]
+      }
+      get_station_availability: {
+        Args: Record<PropertyKey, never>
+        Returns: { station_id: string; total_lockers: number; available_lockers: number; occupied_lockers: number; reserved_lockers: number; maintenance_lockers: number }[]
+      }
       process_booking_expiries: {
         Args: Record<PropertyKey, never>
         Returns: number
       }
-      seed_demo_stations: {
-        Args: {
-          p_lockers_per_size?: number
-          p_station_count?: number
-        }
-        Returns: Json
-      }
-      seed_india_stations_50: {
-        Args: Record<PropertyKey, never>
-        Returns: Json
-      }
     }
     Enums: {
-      app_role: "admin" | "user"
+      app_role: "admin" | "user" | "partner"
     }
     CompositeTypes: {
       [_ in never]: never
@@ -558,7 +633,7 @@ export type CompositeTypes<
 export const Constants = {
   public: {
     Enums: {
-      app_role: ["admin", "user"],
+      app_role: ["admin", "user", "partner"],
     },
   },
 } as const

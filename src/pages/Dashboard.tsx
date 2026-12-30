@@ -1,15 +1,20 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
+import { SearchFilter } from "@/components/SearchFilter";
+import { PaginationControls } from "@/components/PaginationControls";
+import { paginate } from "@/lib/pagination";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Clock, MapPin, Lock, QrCode, LogOut } from "lucide-react";
+import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Clock, MapPin, Lock, LogOut, Plus } from "lucide-react";
 import { toast } from "sonner";
 import type { User } from "@supabase/supabase-js";
 
@@ -20,18 +25,34 @@ interface Booking {
   amount: number;
   payment_status: string;
   booking_status: string;
-  qr_code: string | null;
   pin_code: string | null;
   duration_type: string;
   stations: {
     name: string;
     city: string;
+    timezone?: string;
   };
   lockers: {
     locker_number: string;
     size: string;
+    hourly_rate: number;
+    daily_rate: number;
   };
 }
+
+interface CustomerComplaint {
+  id: string;
+  subject: string;
+  message: string;
+  booking_id: string | null;
+  created_at: string;
+  complaint_status: "submitted" | "in_progress" | "resolved";
+}
+
+const matchesQuery = (query: string, ...values: Array<string | number | null | undefined>) => {
+  const normalized = query.trim().toLowerCase();
+  return !normalized || values.some((value) => String(value ?? "").toLowerCase().includes(normalized));
+};
 
 export default function Dashboard() {
   const [user, setUser] = useState<User | null>(null);
@@ -41,30 +62,28 @@ export default function Dashboard() {
   const [profileName, setProfileName] = useState("");
   const [profilePhone, setProfilePhone] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
+  const [complaintSubject, setComplaintSubject] = useState("");
+  const [complaintMessage, setComplaintMessage] = useState("");
+  const [complaintBookingId, setComplaintBookingId] = useState("general");
+  const [submittingComplaint, setSubmittingComplaint] = useState(false);
+  const [complaintErrors, setComplaintErrors] = useState<{ subject?: string; message?: string }>({});
+  const [complaints, setComplaints] = useState<CustomerComplaint[]>([]);
+  const [complaintsLoading, setComplaintsLoading] = useState(true);
+  const [complaintsUnavailable, setComplaintsUnavailable] = useState(false);
   const [historyQuery, setHistoryQuery] = useState("");
+  const [activeBookingQuery, setActiveBookingQuery] = useState("");
+  const [complaintQuery, setComplaintQuery] = useState("");
+  const [complaintBookingQuery, setComplaintBookingQuery] = useState("");
   const [historyStatus, setHistoryStatus] = useState<"all" | "completed" | "cancelled">("all");
   const [historyFrom, setHistoryFrom] = useState("");
   const [historyTo, setHistoryTo] = useState("");
+  const [activePage, setActivePage] = useState(1);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [complaintPage, setComplaintPage] = useState(1);
   const navigate = useNavigate();
+  const backendBaseUrl = (import.meta.env.VITE_BACKEND_URL || "http://localhost:8082").replace(/\/+$/, "");
 
-  useEffect(() => {
-    const init = async () => {
-      const currentUser = await checkAuth();
-      if (!currentUser) return;
-      await fetchProfile(currentUser);
-      await runExpirySync();
-      await fetchBookings();
-    };
-    init();
-
-    const intervalId = window.setInterval(() => {
-      runExpirySync();
-    }, 60000);
-
-    return () => window.clearInterval(intervalId);
-  }, []);
-
-  const checkAuth = async () => {
+  const checkAuth = useCallback(async () => {
     const {
       data: { session },
     } = await supabase.auth.getSession();
@@ -74,7 +93,25 @@ export default function Dashboard() {
     }
     setUser(session.user);
     return session.user;
-  };
+  }, [navigate]);
+
+  useEffect(() => {
+    const init = async () => {
+      const currentUser = await checkAuth();
+      if (!currentUser) return;
+      await fetchProfile(currentUser);
+      await runExpirySync();
+      await fetchBookings();
+      await fetchComplaints(currentUser.id);
+    };
+    init();
+
+    const intervalId = window.setInterval(() => {
+      runExpirySync();
+    }, 60000);
+
+    return () => window.clearInterval(intervalId);
+  }, [checkAuth]);
 
   const fetchProfile = async (currentUser: User) => {
     const { data, error } = await supabase
@@ -100,8 +137,8 @@ export default function Dashboard() {
         .select(
           `
           *,
-          stations(name, city),
-          lockers(locker_number, size)
+          stations(name, city, timezone),
+          lockers(locker_number, size, hourly_rate, daily_rate)
         `
         )
         .order("created_at", { ascending: false });
@@ -116,6 +153,26 @@ export default function Dashboard() {
     }
   };
 
+  const fetchComplaints = async (userId: string) => {
+    setComplaintsLoading(true);
+    const { data, error } = await supabase
+      .from("contact_messages")
+      .select("id, subject, message, booking_id, created_at, complaint_status")
+      .eq("category", "complaint")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      console.error("Failed to load customer complaints", error);
+      setComplaintsUnavailable(true);
+      setComplaints([]);
+    } else {
+      setComplaintsUnavailable(false);
+      setComplaints((data || []).filter((complaint) => complaint.complaint_status !== null) as CustomerComplaint[]);
+    }
+    setComplaintsLoading(false);
+  };
+
   const runExpirySync = async () => {
     const { error } = await supabase.rpc("process_booking_expiries");
     if (error) {
@@ -123,7 +180,43 @@ export default function Dashboard() {
     }
   };
 
-  const handleExtendBooking = async (bookingId: string) => {
+  const sendBookingActionEmail = async (bookingId: string, action: "extension" | "cancellation") => {
+    const session = (await supabase.auth.getSession()).data.session;
+    if (!session) throw new Error("Your booking was updated, but the email could not be sent because your session expired.");
+
+    const emailEndpoint = action === "extension" ? "booking-extension" : "booking-status";
+    const response = await fetch(`${backendBaseUrl}/api/email/${emailEndpoint}`, {
+      method: "POST",
+      signal: AbortSignal.timeout(30000),
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify({ bookingId }),
+    });
+    if (!response.ok) {
+      let message = `HTTP ${response.status}`;
+      try {
+        const body = await response.json();
+        if (typeof body.message === "string") message = body.message;
+      } catch {
+        // Keep the HTTP status when the server does not return a JSON error.
+      }
+      throw new Error(message);
+    }
+  };
+
+  const handleExtendBooking = async (booking: Booking) => {
+    const isDaily = booking.duration_type === "daily";
+    const unit = isDaily ? "day" : "hour";
+    const extraAmount = Number(isDaily ? booking.lockers.daily_rate : booking.lockers.hourly_rate);
+    if (!Number.isFinite(extraAmount) || extraAmount <= 0) {
+      toast.error("This booking has no valid extension rate. Contact support before extending it.");
+      return;
+    }
+    const accepted = window.confirm(
+      `Extend this booking by 1 ${unit} for INR ${extraAmount.toFixed(2)}? The extension is allowed only if the locker is free for the added time. The additional amount will be recorded as pending; payment is not processed in this phase.`
+    );
+    if (!accepted) return;
+
+    const bookingId = booking.id;
     setActionBookingId(bookingId);
     try {
       const { data, error } = await supabase.rpc("extend_booking", {
@@ -138,11 +231,19 @@ export default function Dashboard() {
           ? Number((data as { extra_amount: number }).extra_amount)
           : null;
 
-      toast.success(
-        extraAmount !== null
-          ? `Booking extended successfully (+INR ${extraAmount}).`
-          : "Booking extended successfully."
-      );
+      let emailSent = true;
+      try {
+        await sendBookingActionEmail(bookingId, "extension");
+      } catch (emailError) {
+        emailSent = false;
+        console.error("Booking extension email could not be sent", emailError);
+      }
+
+      const extensionMessage = extraAmount !== null
+        ? `Booking extended successfully (+INR ${extraAmount}).`
+        : "Booking extended successfully.";
+      if (emailSent) toast.success(`${extensionMessage} Confirmation email sent.`);
+      else toast.error(`${extensionMessage} The confirmation email could not be sent.`);
       await fetchBookings();
     } catch (error: unknown) {
       console.error(error);
@@ -158,30 +259,36 @@ export default function Dashboard() {
     }
   };
 
-  const handleCancelBooking = async (bookingId: string) => {
+  const handleCancelBooking = async (booking: Booking) => {
+    if (new Date(booking.start_time).getTime() <= Date.now()) {
+      toast.error("Bookings can only be cancelled before their start time.");
+      return;
+    }
     const confirmed = window.confirm(
-      "Cancel this booking? If eligible, refund will be processed automatically."
+      "Cancel this booking? Cancellation is only allowed before the booking start time. No refund will be issued in this phase because payment processing is not connected."
     );
     if (!confirmed) return;
 
+    const bookingId = booking.id;
     setActionBookingId(bookingId);
     try {
-      const { data, error } = await supabase.rpc("cancel_booking", {
+      const { error } = await supabase.rpc("cancel_booking", {
         p_booking_id: bookingId,
       });
 
       if (error) throw error;
 
-      const refundAmount =
-        typeof data === "object" && data !== null && "refund_amount" in data
-          ? Number((data as { refund_amount: number }).refund_amount)
-          : 0;
+      let emailSent = true;
+      try {
+        await sendBookingActionEmail(bookingId, "cancellation");
+      } catch (emailError) {
+        emailSent = false;
+        console.error("Cancellation email could not be sent", emailError);
+      }
 
-      toast.success(
-        refundAmount > 0
-          ? `Booking cancelled. Refund INR ${refundAmount} processed.`
-          : "Booking cancelled successfully."
-      );
+      const cancellationMessage = "Booking cancelled. No refund was issued.";
+      if (emailSent) toast.success(`${cancellationMessage} Confirmation email sent.`);
+      else toast.error(`${cancellationMessage} The cancellation email could not be sent.`);
       await fetchBookings();
     } catch (error: unknown) {
       console.error(error);
@@ -194,6 +301,30 @@ export default function Dashboard() {
       toast.error(message);
     } finally {
       setActionBookingId(null);
+    }
+  };
+
+  const handleResendBookingEmail = async (bookingId: string) => {
+    try {
+      const session = (await supabase.auth.getSession()).data.session;
+      if (!session) throw new Error("Your session expired. Sign in again.");
+      const response = await fetch(`${backendBaseUrl}/api/email/booking-status`, {
+        method: "POST",
+        signal: AbortSignal.timeout(30000),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ bookingId }),
+      });
+      if (!response.ok) {
+        let detail = `HTTP ${response.status}`;
+        try { const body = await response.json(); if (typeof body?.message === "string") detail = body.message; } catch { /* Use HTTP status. */ }
+        throw new Error(detail);
+      }
+      toast.success("Email request processed. A previously delivered email is not sent again.");
+    } catch (error: unknown) {
+      const detail = error instanceof TypeError
+        ? `Email backend is unreachable at ${backendBaseUrl}. Start Spring Boot on port 8082.`
+        : error instanceof Error ? error.message : "Unable to request the email.";
+      toast.error(detail);
     }
   };
 
@@ -222,6 +353,50 @@ export default function Dashboard() {
     }
   };
 
+  const handleRaiseComplaint = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const subject = complaintSubject.trim();
+    const message = complaintMessage.trim();
+    const errors = {
+      ...(!subject ? { subject: "Enter a subject for your complaint." } : {}),
+      ...(!message ? { message: "Describe the issue so the admin team can help." } : {}),
+      ...(subject.length > 160 ? { subject: "Keep the subject under 160 characters." } : {}),
+      ...(message.length > 5000 ? { message: "Keep your complaint under 5,000 characters." } : {}),
+    };
+    setComplaintErrors(errors);
+    if (!user?.email || Object.keys(errors).length > 0) {
+      if (!user?.email) toast.error("Your account email is missing. Sign in again.");
+      return;
+    }
+
+    setSubmittingComplaint(true);
+    try {
+      const { error } = await supabase.from("contact_messages").insert({
+        category: "complaint",
+        complaint_status: "submitted",
+        user_id: user.id,
+        booking_id: complaintBookingId === "general" ? null : complaintBookingId,
+        name: profileName.trim() || user.email.split("@")[0],
+        email: user.email,
+        subject,
+        message,
+      });
+      if (error) throw error;
+      setComplaintSubject("");
+      setComplaintMessage("");
+      setComplaintBookingId("general");
+      await fetchComplaints(user.id);
+      toast.success("Complaint submitted. The admin team can review it in Messages.");
+    } catch (error) {
+      const detail = error && typeof error === "object" && "message" in error && typeof error.message === "string"
+        ? error.message
+        : "Please try again.";
+      toast.error(`Complaint could not be submitted: ${detail}`);
+    } finally {
+      setSubmittingComplaint(false);
+    }
+  };
+
   const handleLogout = async () => {
     await supabase.auth.signOut();
     toast.success("Logged out successfully");
@@ -236,12 +411,12 @@ export default function Dashboard() {
       `Booking ID: ${booking.id}`,
       `Station: ${booking.stations.name}, ${booking.stations.city}`,
       `Locker: ${booking.lockers.locker_number} (${booking.lockers.size})`,
-      `Start: ${new Date(booking.start_time).toLocaleString()}`,
-      `End: ${new Date(booking.end_time).toLocaleString()}`,
+      `Start: ${new Intl.DateTimeFormat("en-IN", { timeZone: booking.stations.timezone || "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }).format(new Date(booking.start_time))}`,
+      `End: ${new Intl.DateTimeFormat("en-IN", { timeZone: booking.stations.timezone || "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }).format(new Date(booking.end_time))}`,
       `Duration Type: ${booking.duration_type}`,
       `Booking Status: ${booking.booking_status}`,
       `Payment Status: ${booking.payment_status}`,
-      `Amount Paid: INR ${booking.amount}`,
+      `Booking Amount: INR ${booking.amount}`,
       `Generated At: ${new Date().toLocaleString()}`,
     ].join("\n");
 
@@ -258,13 +433,43 @@ export default function Dashboard() {
 
   const activeBookings = bookings.filter((b) => b.booking_status === "active");
   const pastBookings = bookings.filter((b) => b.booking_status !== "active");
+  const filteredActiveBookings = activeBookings.filter((booking) => matchesQuery(
+    activeBookingQuery,
+    booking.id,
+    booking.stations.name,
+    booking.stations.city,
+    booking.lockers.locker_number,
+    booking.lockers.size
+  ));
+  const filteredComplaints = complaints.filter((complaint) => matchesQuery(
+    complaintQuery,
+    complaint.subject,
+    complaint.message,
+    complaint.complaint_status,
+    complaint.booking_id
+  ));
+  const filteredComplaintBookings = bookings.filter((booking) =>
+    booking.id === complaintBookingId || matchesQuery(
+      complaintBookingQuery,
+      booking.id,
+      booking.stations.name,
+      booking.stations.city,
+      booking.lockers.locker_number,
+      booking.lockers.size,
+      booking.booking_status
+    )
+  );
   const filteredPastBookings = pastBookings.filter((booking) => {
     const query = historyQuery.trim().toLowerCase();
     const matchesQuery =
       query.length === 0 ||
       booking.stations.name.toLowerCase().includes(query) ||
       booking.stations.city.toLowerCase().includes(query) ||
-      booking.lockers.locker_number.toLowerCase().includes(query);
+      booking.lockers.locker_number.toLowerCase().includes(query) ||
+      booking.lockers.size.toLowerCase().includes(query) ||
+      booking.id.toLowerCase().includes(query) ||
+      booking.booking_status.toLowerCase().includes(query) ||
+      booking.payment_status.toLowerCase().includes(query);
 
     const matchesStatus =
       historyStatus === "all" || booking.booking_status === historyStatus;
@@ -275,6 +480,10 @@ export default function Dashboard() {
 
     return matchesQuery && matchesStatus && fromOk && toOk;
   });
+  const pagedActiveBookings = paginate(filteredActiveBookings, activePage, 5);
+  const pagedPastBookings = paginate(filteredPastBookings, historyPage, 10);
+  const pagedComplaints = paginate(filteredComplaints, complaintPage, 5);
+  const invalidHistoryRange = Boolean(historyFrom && historyTo && historyFrom > historyTo);
 
   if (loading) {
     return (
@@ -298,12 +507,28 @@ export default function Dashboard() {
         <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h1 className="text-4xl font-bold mb-2">My Dashboard</h1>
-            <p className="text-muted-foreground">Welcome back, {user?.email}</p>
+            <p className="text-muted-foreground">Welcome back, {profileName || user?.email}</p>
           </div>
-          <Button variant="outline" onClick={handleLogout} className="w-full sm:w-auto">
-            <LogOut className="mr-2 h-4 w-4" />
-            Logout
-          </Button>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Button onClick={() => navigate("/stations")} className="w-full sm:w-auto">
+              <Plus className="mr-2 h-4 w-4" />
+              Book More Lockers
+            </Button>
+            <Button variant="outline" onClick={handleLogout} className="w-full sm:w-auto">
+              <LogOut className="mr-2 h-4 w-4" />
+              Logout
+            </Button>
+          </div>
+        </div>
+
+        <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
+          {[
+            ["Total bookings", bookings.length],
+            ["Upcoming", bookings.filter((booking) => booking.booking_status === "active" && new Date(booking.start_time).getTime() > Date.now()).length],
+            ["Active", activeBookings.length],
+            ["Completed", bookings.filter((booking) => booking.booking_status === "completed").length],
+            ["Cancelled", bookings.filter((booking) => booking.booking_status === "cancelled").length],
+          ].map(([label, count]) => <Card key={label}><CardContent className="p-4"><div className="text-2xl font-bold">{count}</div><div className="text-sm text-muted-foreground">{label}</div></CardContent></Card>)}
         </div>
 
         <Card className="mb-6">
@@ -341,9 +566,19 @@ export default function Dashboard() {
           <TabsList>
             <TabsTrigger value="active">Active Bookings ({activeBookings.length})</TabsTrigger>
             <TabsTrigger value="past">Past Bookings ({pastBookings.length})</TabsTrigger>
+            <TabsTrigger value="complaint">Raise a Complaint</TabsTrigger>
           </TabsList>
 
           <TabsContent value="active" className="space-y-4">
+            {activeBookings.length > 0 && (
+              <SearchFilter
+                id="active-booking-search"
+                label="Search active bookings"
+                placeholder="Station, city, locker, or booking ID"
+                value={activeBookingQuery}
+                onChange={setActiveBookingQuery}
+              />
+            )}
             {activeBookings.length === 0 ? (
               <Card>
                 <CardContent className="text-center py-12">
@@ -355,8 +590,10 @@ export default function Dashboard() {
                   <Button onClick={() => navigate("/stations")}>Book a Locker</Button>
                 </CardContent>
               </Card>
+            ) : filteredActiveBookings.length === 0 ? (
+              <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">No active bookings match this search.</CardContent></Card>
             ) : (
-              activeBookings.map((booking) => (
+              pagedActiveBookings.items.map((booking) => (
                 <Card key={booking.id} className="border-2 border-primary/20">
                   <CardHeader>
                     <div className="flex justify-between items-start">
@@ -380,8 +617,7 @@ export default function Dashboard() {
                         <div className="flex items-center gap-2 text-sm">
                           <Clock className="h-4 w-4 text-muted-foreground" />
                           <span>
-                            {new Date(booking.start_time).toLocaleDateString()} -{" "}
-                            {new Date(booking.end_time).toLocaleDateString()}
+                            {new Intl.DateTimeFormat("en-IN", { timeZone: booking.stations.timezone || "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }).format(new Date(booking.start_time))} – {new Intl.DateTimeFormat("en-IN", { timeZone: booking.stations.timezone || "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }).format(new Date(booking.end_time))}
                           </span>
                         </div>
                       </div>
@@ -394,12 +630,6 @@ export default function Dashboard() {
                             <span className="font-mono font-bold">{booking.pin_code}</span>
                           </div>
                         )}
-                        {booking.qr_code && (
-                          <div className="flex items-center gap-2 text-sm">
-                            <QrCode className="h-4 w-4" />
-                            <span>QR Code Available</span>
-                          </div>
-                        )}
                         <div className="text-sm">
                           <span className="text-muted-foreground">Amount: </span>
                           <span className="font-bold">INR {booking.amount}</span>
@@ -407,67 +637,74 @@ export default function Dashboard() {
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-3 pt-2">
+                      <Button variant="outline" onClick={() => void handleResendBookingEmail(booking.id)}>Send confirmation email</Button>
                       <Button
                         variant="outline"
-                        onClick={() => handleExtendBooking(booking.id)}
-                        disabled={actionBookingId === booking.id}
+                        onClick={() => handleExtendBooking(booking)}
+                        disabled={actionBookingId === booking.id || new Date(booking.end_time).getTime() <= Date.now()}
                       >
-                        {actionBookingId === booking.id ? "Please wait..." : "Extend +1"}
+                        {actionBookingId === booking.id
+                          ? "Please wait..."
+                          : booking.duration_type === "daily" ? "Extend 1 day" : "Extend 1 hour"}
                       </Button>
                       <Button
                         variant="destructive"
-                        onClick={() => handleCancelBooking(booking.id)}
-                        disabled={actionBookingId === booking.id}
+                        onClick={() => handleCancelBooking(booking)}
+                        disabled={actionBookingId === booking.id || new Date(booking.start_time).getTime() <= Date.now()}
                       >
-                        {actionBookingId === booking.id ? "Please wait..." : "Cancel Booking"}
+                        {actionBookingId === booking.id
+                          ? "Please wait..."
+                          : new Date(booking.start_time).getTime() <= Date.now() ? "Cancellation closed" : "Cancel Booking"}
                       </Button>
                     </div>
+                    <p className="text-xs text-muted-foreground">
+                      Extend by one {booking.duration_type === "daily" ? "day" : "hour"} for INR {Number(booking.duration_type === "daily" ? booking.lockers.daily_rate : booking.lockers.hourly_rate).toFixed(2)} if the added time is available. The added amount stays pending; payment is not processed in this phase. Cancellation is available before the start time only; refunds are not available in this phase.
+                    </p>
                   </CardContent>
                 </Card>
               ))
             )}
+            <PaginationControls page={pagedActiveBookings.page} pageCount={pagedActiveBookings.pageCount} itemCount={filteredActiveBookings.length} pageSize={5} onPageChange={setActivePage} />
           </TabsContent>
 
           <TabsContent value="past" className="space-y-4">
             <Card>
               <CardContent className="grid gap-3 py-4 md:grid-cols-4">
-                <Input
-                  placeholder="Search station/city/locker"
-                  value={historyQuery}
-                  onChange={(e) => setHistoryQuery(e.target.value)}
-                />
-                <select
-                  className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-                  value={historyStatus}
-                  onChange={(e) =>
-                    setHistoryStatus(e.target.value as "all" | "completed" | "cancelled")
-                  }
-                >
-                  <option value="all">All statuses</option>
-                  <option value="completed">Completed</option>
-                  <option value="cancelled">Cancelled</option>
-                </select>
-                <Input
-                  type="date"
-                  value={historyFrom}
-                  onChange={(e) => setHistoryFrom(e.target.value)}
-                />
-                <Input
-                  type="date"
-                  value={historyTo}
-                  onChange={(e) => setHistoryTo(e.target.value)}
-                />
+                <div className="space-y-2">
+                  <Label htmlFor="booking-history-search">Search bookings</Label>
+                  <Input id="booking-history-search" placeholder="Station, city, or locker" value={historyQuery} onChange={(e) => setHistoryQuery(e.target.value)} />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="booking-history-status">Status</Label>
+                  <select id="booking-history-status" className="h-11 w-full rounded-2xl border border-foreground/30 bg-card px-4 text-sm shadow-soft" value={historyStatus} onChange={(e) => setHistoryStatus(e.target.value as "all" | "completed" | "cancelled")}>
+                    <option value="all">All statuses</option>
+                    <option value="completed">Completed</option>
+                    <option value="cancelled">Cancelled</option>
+                  </select>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="booking-history-from">From date</Label>
+                  <Input id="booking-history-from" type="date" value={historyFrom} onChange={(e) => setHistoryFrom(e.target.value)} />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="booking-history-to">To date</Label>
+                  <Input id="booking-history-to" type="date" value={historyTo} onChange={(e) => setHistoryTo(e.target.value)} />
+                </div>
+                <div className="flex items-end"><Button type="button" variant="ghost" onClick={() => { setHistoryQuery(""); setHistoryStatus("all"); setHistoryFrom(""); setHistoryTo(""); }}>Clear filters</Button></div>
+                {invalidHistoryRange && <p role="alert" className="text-sm text-destructive md:col-span-4">The “from” date must be on or before the “to” date.</p>}
               </CardContent>
             </Card>
 
-            {filteredPastBookings.length === 0 ? (
+            {invalidHistoryRange ? (
+              <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">Adjust the date range to view matching bookings.</CardContent></Card>
+            ) : filteredPastBookings.length === 0 ? (
               <Card>
                 <CardContent className="text-center py-12">
                   <p className="text-muted-foreground">No past bookings found.</p>
                 </CardContent>
               </Card>
             ) : (
-              filteredPastBookings.map((booking) => (
+              pagedPastBookings.items.map((booking) => (
                 <Card key={booking.id}>
                   <CardHeader>
                     <div className="flex justify-between items-start">
@@ -489,23 +726,118 @@ export default function Dashboard() {
                     <div className="flex items-center gap-2 text-sm text-muted-foreground">
                       <Clock className="h-4 w-4" />
                       <span>
-                        {new Date(booking.start_time).toLocaleDateString()} -{" "}
-                        {new Date(booking.end_time).toLocaleDateString()}
+                        {new Intl.DateTimeFormat("en-IN", { timeZone: booking.stations.timezone || "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }).format(new Date(booking.start_time))} – {new Intl.DateTimeFormat("en-IN", { timeZone: booking.stations.timezone || "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }).format(new Date(booking.end_time))}
                       </span>
                     </div>
                     <div className="text-sm">
-                      <span className="text-muted-foreground">Amount Paid: </span>
+                      <span className="text-muted-foreground">Booking Amount: </span>
                       <span className="font-bold">INR {booking.amount}</span>
                     </div>
                     <div className="pt-1">
                       <Button variant="outline" size="sm" onClick={() => downloadReceipt(booking)}>
                         Download Receipt
                       </Button>
+                      <Button className="ml-2" variant="outline" size="sm" onClick={() => void handleResendBookingEmail(booking.id)}>
+                        Retry status email
+                      </Button>
                     </div>
                   </CardContent>
                 </Card>
               ))
             )}
+            <PaginationControls page={pagedPastBookings.page} pageCount={pagedPastBookings.pageCount} itemCount={filteredPastBookings.length} pageSize={10} onPageChange={setHistoryPage} />
+          </TabsContent>
+
+          <TabsContent value="complaint">
+            <Card>
+              <CardHeader>
+                <CardTitle>Raise a Complaint</CardTitle>
+                <p className="text-sm text-muted-foreground">Your account email and name will be included so an admin can follow up.</p>
+              </CardHeader>
+              <CardContent>
+                <form onSubmit={handleRaiseComplaint} noValidate className="space-y-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="complaint-booking">Related booking</Label>
+                    <SearchFilter
+                      id="complaint-booking-search"
+                      label="Search related bookings"
+                      placeholder="Station, locker, booking ID, or status"
+                      value={complaintBookingQuery}
+                      onChange={setComplaintBookingQuery}
+                    />
+                    <Select value={complaintBookingId} onValueChange={setComplaintBookingId}>
+                      <SelectTrigger id="complaint-booking">
+                        <SelectValue placeholder="Choose a booking" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="general">General complaint (not about a booking)</SelectItem>
+                        {filteredComplaintBookings.map((booking) => (
+                          <SelectItem key={booking.id} value={booking.id}>
+                            {booking.stations.name} · Locker {booking.lockers.locker_number} · {new Date(booking.start_time).toLocaleDateString()} · {booking.id.slice(0, 8)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="complaint-subject">Subject</Label>
+                    <Input id="complaint-subject" value={complaintSubject} onChange={(event) => { setComplaintSubject(event.target.value); setComplaintErrors((current) => ({ ...current, subject: undefined })); }} maxLength={160} required aria-invalid={Boolean(complaintErrors.subject)} aria-describedby={complaintErrors.subject ? "complaint-subject-error" : undefined} />
+                    {complaintErrors.subject && <p id="complaint-subject-error" role="alert" className="text-sm text-destructive">{complaintErrors.subject}</p>}
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="complaint-message">Describe your complaint</Label>
+                    <Textarea id="complaint-message" value={complaintMessage} onChange={(event) => { setComplaintMessage(event.target.value); setComplaintErrors((current) => ({ ...current, message: undefined })); }} maxLength={5000} rows={6} required aria-invalid={Boolean(complaintErrors.message)} aria-describedby={complaintErrors.message ? "complaint-message-error" : undefined} />
+                    {complaintErrors.message && <p id="complaint-message-error" role="alert" className="text-sm text-destructive">{complaintErrors.message}</p>}
+                    <p className="text-xs text-muted-foreground">Up to 5,000 characters.</p>
+                  </div>
+                  <Button type="submit" disabled={submittingComplaint}>
+                    {submittingComplaint ? "Submitting..." : "Submit Complaint"}
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
+
+            <Card className="mt-6">
+              <CardHeader>
+                <CardTitle>My Complaints</CardTitle>
+                <p className="text-sm text-muted-foreground">Track the latest status of complaints you have submitted.</p>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {complaints.length > 0 && (
+                  <SearchFilter
+                    id="my-complaint-search"
+                    label="Search my complaints"
+                    placeholder="Subject, complaint text, status, or booking ID"
+                    value={complaintQuery}
+                    onChange={setComplaintQuery}
+                  />
+                )}
+                {complaintsUnavailable ? (
+                  <p className="text-sm text-muted-foreground">Complaint tracking is unavailable. Ask the admin to apply `20261211133000_complaint_tracking.sql`.</p>
+                ) : complaintsLoading ? (
+                  <p className="text-sm text-muted-foreground">Loading your complaints…</p>
+                ) : complaints.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">You have not submitted any complaints yet.</p>
+                ) : filteredComplaints.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No complaints match this search.</p>
+                ) : pagedComplaints.items.map((complaint) => (
+                  <article key={complaint.id} className="space-y-2 rounded-lg border p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="font-semibold">{complaint.subject}</h3>
+                      <Badge variant={complaint.complaint_status === "resolved" ? "secondary" : complaint.complaint_status === "in_progress" ? "default" : "outline"}>
+                        {complaint.complaint_status === "in_progress" ? "In progress" : complaint.complaint_status === "resolved" ? "Resolved" : "Submitted"}
+                      </Badge>
+                    </div>
+                    <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{complaint.message}</p>
+                    <p className="text-xs text-muted-foreground">
+                      Submitted {new Date(complaint.created_at).toLocaleString()}
+                      {complaint.booking_id ? ` · Booking ${complaint.booking_id.slice(0, 8)}` : " · General complaint"}
+                    </p>
+                  </article>
+                ))}
+                <PaginationControls page={pagedComplaints.page} pageCount={pagedComplaints.pageCount} itemCount={filteredComplaints.length} pageSize={5} onPageChange={setComplaintPage} />
+              </CardContent>
+            </Card>
           </TabsContent>
         </Tabs>
       </div>

@@ -6,156 +6,121 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
-import { Mail, Phone, MapPin, Clock } from "lucide-react";
+import { Mail } from "lucide-react";
 import { toast } from "sonner";
+import { supabase } from "@/integrations/supabase/client";
+
+const CONTACT_EMAIL = "lockngo04@gmail.com";
 
 export default function Contact() {
   const [loading, setLoading] = useState(false);
-  const [formData, setFormData] = useState({
-    name: "",
-    email: "",
-    subject: "",
-    message: "",
-  });
+  const [formData, setFormData] = useState({ name: "", email: "", subject: "", message: "" });
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<keyof typeof formData, string>>>({});
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const message = {
+      name: formData.name.trim(),
+      email: formData.email.trim(),
+      subject: formData.subject.trim(),
+      message: formData.message.trim(),
+    };
+
+    const errors: Partial<Record<keyof typeof formData, string>> = {};
+    if (!message.name) errors.name = "Enter your name.";
+    if (!message.email) errors.email = "Enter your email address.";
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(message.email)) errors.email = "Enter a valid email address.";
+    if (!message.subject) errors.subject = "Enter a subject.";
+    if (!message.message) errors.message = "Describe what you need help with.";
+    if (message.name.length > 100) errors.name = "Keep your name under 100 characters.";
+    if (message.subject.length > 160) errors.subject = "Keep the subject under 160 characters.";
+    if (message.message.length > 5000) errors.message = "Keep the message under 5,000 characters.";
+    setFieldErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      return;
+    }
+
     setLoading(true);
-
-    // Simulate form submission
-    setTimeout(() => {
-      toast.success("Message sent successfully! We'll get back to you soon.");
+    try {
+      const { error } = await supabase.from("contact_messages").insert(message);
+      if (error) throw error;
+      toast.success("Message sent. The LockNGo admin team can now see it.");
       setFormData({ name: "", email: "", subject: "", message: "" });
+      setFieldErrors({});
+    } catch (error) {
+      const details = error && typeof error === "object" && "message" in error && typeof error.message === "string"
+        ? error.message
+        : "Please try again.";
+      const errorCode = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      toast.error(errorCode === "PGRST205"
+        ? "Contact inbox is not set up yet. Ask the project admin to apply 20261211091000_contact_messages_inbox.sql."
+        : `Message could not be sent: ${details}`);
+    } finally {
       setLoading(false);
-    }, 1000);
+    }
   };
 
   return (
     <div className="min-h-screen bg-background">
       <Navbar />
-
       <div className="container mx-auto px-4 py-12">
-        <div className="text-center mb-12">
-          <h1 className="text-4xl font-bold mb-4">Contact Us</h1>
-          <p className="text-muted-foreground max-w-2xl mx-auto">
-            Have questions or feedback? We'd love to hear from you. Reach out to our team and
-            we'll respond as soon as possible.
+        <div className="mb-12 text-center">
+          <h1 className="mb-4 text-4xl font-bold">Contact Us</h1>
+          <p className="mx-auto max-w-2xl text-muted-foreground">
+            Send a message to the LockNGo team. An admin will review it.
           </p>
         </div>
 
-        <div className="grid md:grid-cols-3 gap-8 mb-12">
-          <Card>
-            <CardContent className="p-6 text-center space-y-3">
-              <div className="mx-auto h-12 w-12 rounded-full bg-primary/10 flex items-center justify-center">
-                <Mail className="h-6 w-6 text-primary" />
-              </div>
-              <h3 className="font-semibold">Email Us</h3>
-              <p className="text-sm text-muted-foreground">support@lockngo.in</p>
-              <p className="text-sm text-muted-foreground">business@lockngo.in</p>
-            </CardContent>
-          </Card>
+        <Card className="mx-auto mb-8 max-w-2xl">
+          <CardContent className="flex items-center justify-center gap-3 p-6 text-center">
+            <Mail className="h-6 w-6 text-foreground" />
+            <div>
+              <h2 className="font-semibold">Email Us</h2>
+              <a className="text-sm font-semibold text-foreground underline decoration-accent decoration-2 underline-offset-4 hover:text-accent" href={`mailto:${CONTACT_EMAIL}`}>
+                {CONTACT_EMAIL}
+              </a>
+            </div>
+          </CardContent>
+        </Card>
 
-          <Card>
-            <CardContent className="p-6 text-center space-y-3">
-              <div className="mx-auto h-12 w-12 rounded-full bg-secondary/10 flex items-center justify-center">
-                <Phone className="h-6 w-6 text-secondary" />
-              </div>
-              <h3 className="font-semibold">Call Us</h3>
-              <p className="text-sm text-muted-foreground">+91 1800 XXX XXXX</p>
-              <p className="text-sm text-muted-foreground">Mon-Sun: 24/7 Support</p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="p-6 text-center space-y-3">
-              <div className="mx-auto h-12 w-12 rounded-full bg-primary/10 flex items-center justify-center">
-                <MapPin className="h-6 w-6 text-primary" />
-              </div>
-              <h3 className="font-semibold">Visit Us</h3>
-              <p className="text-sm text-muted-foreground">Mumbai Central Office</p>
-              <p className="text-sm text-muted-foreground">Maharashtra, India</p>
-            </CardContent>
-          </Card>
-        </div>
-
-        <div className="max-w-2xl mx-auto">
+        <div className="mx-auto max-w-2xl">
           <Card>
             <CardHeader>
               <CardTitle>Send us a Message</CardTitle>
             </CardHeader>
             <CardContent>
-              <form onSubmit={handleSubmit} className="space-y-4">
-                <div className="grid md:grid-cols-2 gap-4">
+              <form onSubmit={handleSubmit} noValidate className="space-y-4">
+                <div className="grid gap-4 md:grid-cols-2">
                   <div className="space-y-2">
                     <Label htmlFor="name">Name</Label>
-                    <Input
-                      id="name"
-                      placeholder="Your name"
-                      value={formData.name}
-                      onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                      required
-                    />
+                    <Input id="name" name="name" maxLength={100} autoComplete="name" placeholder="Your name" value={formData.name} aria-invalid={Boolean(fieldErrors.name)} aria-describedby={fieldErrors.name ? "contact-name-error" : undefined} onChange={(event) => { setFormData({ ...formData, name: event.target.value }); setFieldErrors((current) => ({ ...current, name: undefined })); }} required />
+                    {fieldErrors.name && <p id="contact-name-error" role="alert" className="text-sm text-destructive">{fieldErrors.name}</p>}
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="email">Email</Label>
-                    <Input
-                      id="email"
-                      type="email"
-                      placeholder="your@email.com"
-                      value={formData.email}
-                      onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                      required
-                    />
+                    <Input id="email" name="email" type="email" maxLength={320} autoComplete="email" placeholder="your@email.com" value={formData.email} aria-invalid={Boolean(fieldErrors.email)} aria-describedby={fieldErrors.email ? "contact-email-error" : undefined} onChange={(event) => { setFormData({ ...formData, email: event.target.value }); setFieldErrors((current) => ({ ...current, email: undefined })); }} required />
+                    {fieldErrors.email && <p id="contact-email-error" role="alert" className="text-sm text-destructive">{fieldErrors.email}</p>}
                   </div>
                 </div>
-
                 <div className="space-y-2">
                   <Label htmlFor="subject">Subject</Label>
-                  <Input
-                    id="subject"
-                    placeholder="What is this regarding?"
-                    value={formData.subject}
-                    onChange={(e) => setFormData({ ...formData, subject: e.target.value })}
-                    required
-                  />
+                  <Input id="subject" name="subject" maxLength={160} placeholder="What is this regarding?" value={formData.subject} aria-invalid={Boolean(fieldErrors.subject)} aria-describedby={fieldErrors.subject ? "contact-subject-error" : undefined} onChange={(event) => { setFormData({ ...formData, subject: event.target.value }); setFieldErrors((current) => ({ ...current, subject: undefined })); }} required />
+                  {fieldErrors.subject && <p id="contact-subject-error" role="alert" className="text-sm text-destructive">{fieldErrors.subject}</p>}
                 </div>
-
                 <div className="space-y-2">
                   <Label htmlFor="message">Message</Label>
-                  <Textarea
-                    id="message"
-                    placeholder="Tell us more..."
-                    rows={6}
-                    value={formData.message}
-                    onChange={(e) => setFormData({ ...formData, message: e.target.value })}
-                    required
-                  />
+                  <Textarea id="message" name="message" maxLength={5000} placeholder="Tell us more..." rows={6} value={formData.message} aria-invalid={Boolean(fieldErrors.message)} aria-describedby={fieldErrors.message ? "contact-message-error" : undefined} onChange={(event) => { setFormData({ ...formData, message: event.target.value }); setFieldErrors((current) => ({ ...current, message: undefined })); }} required />
+                  {fieldErrors.message && <p id="contact-message-error" role="alert" className="text-sm text-destructive">{fieldErrors.message}</p>}
+                  <p className="text-xs text-muted-foreground">Up to 5,000 characters.</p>
                 </div>
-
                 <Button type="submit" className="w-full" disabled={loading}>
                   {loading ? "Sending..." : "Send Message"}
                 </Button>
               </form>
             </CardContent>
           </Card>
-
-          <Card className="mt-8 bg-accent/50">
-            <CardContent className="p-6">
-              <div className="flex items-start gap-3">
-                <Clock className="h-5 w-5 text-primary mt-1" />
-                <div>
-                  <h3 className="font-semibold mb-2">Response Time</h3>
-                  <p className="text-sm text-muted-foreground">
-                    We typically respond to all inquiries within 24 hours during business days.
-                    For urgent matters, please call our 24/7 support hotline.
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
         </div>
       </div>
-
       <Footer />
     </div>
   );

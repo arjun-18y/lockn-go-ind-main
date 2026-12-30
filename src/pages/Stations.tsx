@@ -3,10 +3,13 @@ import { Link } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
+import { PaginationControls } from "@/components/PaginationControls";
+import { paginate } from "@/lib/pagination";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { MapPin, Lock, Search } from "lucide-react";
 import { toast } from "sonner";
 
@@ -18,6 +21,9 @@ interface Station {
   location: string;
   total_lockers: number;
   available_lockers: number;
+  occupied_lockers: number;
+  reserved_lockers: number;
+  maintenance_lockers: number;
   platform_info: string | null;
 }
 
@@ -26,6 +32,9 @@ export default function Stations() {
   const [filteredStations, setFilteredStations] = useState<Station[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
+  const [bookableStateFilter, setBookableStateFilter] = useState("all");
+  const [lockerAvailabilityFilter, setLockerAvailabilityFilter] = useState("all");
+  const [stationPage, setStationPage] = useState(1);
 
   useEffect(() => {
     fetchStations();
@@ -56,19 +65,18 @@ export default function Stations() {
   }, []);
 
   useEffect(() => {
-    if (searchQuery.trim() === "") {
-      setFilteredStations(stations);
-    } else {
-      const query = searchQuery.toLowerCase();
-      const filtered = stations.filter(
-        (station) =>
-          station.name.toLowerCase().includes(query) ||
-          station.city.toLowerCase().includes(query) ||
-          station.state.toLowerCase().includes(query)
-      );
-      setFilteredStations(filtered);
-    }
-  }, [searchQuery, stations]);
+    const query = searchQuery.trim().toLowerCase();
+    setFilteredStations(stations.filter((station) =>
+      (!query || station.name.toLowerCase().includes(query) || station.city.toLowerCase().includes(query) || station.state.toLowerCase().includes(query)) &&
+      (bookableStateFilter === "all" || station.state === bookableStateFilter) &&
+      (lockerAvailabilityFilter === "all" ||
+        (lockerAvailabilityFilter === "available" && station.available_lockers > 0) ||
+        (lockerAvailabilityFilter === "unavailable" && station.available_lockers === 0))
+    ));
+  }, [searchQuery, stations, bookableStateFilter, lockerAvailabilityFilter]);
+
+  const bookableStates = [...new Set(stations.map((station) => station.state).filter(Boolean))].sort();
+  const pagedStations = paginate(filteredStations, stationPage, 12);
 
   const fetchStations = async () => {
     try {
@@ -89,36 +97,25 @@ export default function Stations() {
         return;
       }
 
-      const { data: lockerRows, error: lockersError } = await supabase
-        .from("lockers")
-        .select("station_id, status")
-        .in("station_id", stationIds);
-
-      if (lockersError) throw lockersError;
-
-      const countsByStation = (lockerRows || []).reduce<Record<string, { total: number; available: number }>>(
-        (acc, locker) => {
-          const current = acc[locker.station_id] || { total: 0, available: 0 };
-          current.total += 1;
-          if (locker.status === "available") current.available += 1;
-          acc[locker.station_id] = current;
-          return acc;
-        },
-        {}
-      );
+      const { data: counts, error: countsError } = await supabase.rpc("get_station_availability");
+      if (countsError) throw countsError;
+      const countsByStation = new Map((counts || []).map((row) => [row.station_id, row]));
 
       const stationsWithLiveCounts = stationRows.map((station) => {
-        const counts = countsByStation[station.id];
+        const count = countsByStation.get(station.id);
         return {
           ...station,
-          total_lockers: counts?.total ?? 0,
-          available_lockers: counts?.available ?? 0,
+          total_lockers: count?.total_lockers ?? 0,
+          available_lockers: count?.available_lockers ?? 0,
+          occupied_lockers: count?.occupied_lockers ?? 0,
+          reserved_lockers: count?.reserved_lockers ?? 0,
+          maintenance_lockers: count?.maintenance_lockers ?? 0,
         };
       });
 
       setStations(stationsWithLiveCounts);
       setFilteredStations(stationsWithLiveCounts);
-    } catch (error: any) {
+    } catch (error: unknown) {
       toast.error("Failed to load stations");
       console.error(error);
     } finally {
@@ -134,24 +131,43 @@ export default function Stations() {
         <div className="mb-8">
           <h1 className="text-4xl font-bold mb-4">Available Stations</h1>
           <p className="text-muted-foreground mb-6">
-            Find smart lockers at railway stations across India
+            Find smart lockers at stations near you
           </p>
 
           {/* Search Bar */}
-          <div className="max-w-md relative">
-            <Search className="absolute left-3 top-3 h-5 w-5 text-muted-foreground" />
-            <Input
-              type="text"
-              placeholder="Search by station, city, or state..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-10"
-            />
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="relative">
+              <Search className="absolute left-3 top-3 h-5 w-5 text-muted-foreground" />
+              <Input
+                type="text"
+                aria-label="Search stations by name or city"
+                placeholder="Search by station or city..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="pl-10"
+              />
+            </div>
+            <Select value={bookableStateFilter} onValueChange={setBookableStateFilter}>
+              <SelectTrigger aria-label="Filter bookable stations by state"><SelectValue placeholder="All states" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All states</SelectItem>
+                {bookableStates.map((state) => <SelectItem key={state} value={state}>{state}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={lockerAvailabilityFilter} onValueChange={setLockerAvailabilityFilter}>
+              <SelectTrigger aria-label="Filter by locker availability"><SelectValue placeholder="Any locker availability" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Any locker availability</SelectItem>
+                <SelectItem value="available">Lockers available</SelectItem>
+                <SelectItem value="unavailable">No lockers available</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
+          {(searchQuery || bookableStateFilter !== "all" || lockerAvailabilityFilter !== "all") && <Button className="mt-3" size="sm" variant="ghost" onClick={() => { setSearchQuery(""); setBookableStateFilter("all"); setLockerAvailabilityFilter("all"); }}>Clear filters</Button>}
         </div>
 
         {loading ? (
-          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
             {[1, 2, 3, 4, 5, 6].map((i) => (
               <Card key={i} className="animate-pulse">
                 <CardHeader>
@@ -174,7 +190,7 @@ export default function Stations() {
           </Card>
         ) : (
           <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {filteredStations.map((station) => (
+            {pagedStations.items.map((station) => (
               <Card
                 key={station.id}
                 className="hover:shadow-medium transition-shadow border-2 hover:border-primary/50"
@@ -198,12 +214,13 @@ export default function Stations() {
                   </div>
 
                   <div className="flex items-center gap-2 text-sm">
-                    <Lock className="h-4 w-4 text-primary" />
+                    <Lock className="h-4 w-4 text-foreground" />
                     <span>
                       <strong>{station.available_lockers}</strong> of{" "}
                       <strong>{station.total_lockers}</strong> lockers available
                     </span>
                   </div>
+                  <p className="text-xs text-muted-foreground">Occupied: {station.occupied_lockers} · Reserved later: {station.reserved_lockers} · Maintenance: {station.maintenance_lockers}</p>
 
                   {station.platform_info && (
                     <p className="text-sm text-muted-foreground">{station.platform_info}</p>
@@ -222,6 +239,8 @@ export default function Stations() {
             ))}
           </div>
         )}
+        {!loading && filteredStations.length > 0 && <PaginationControls page={pagedStations.page} pageCount={pagedStations.pageCount} itemCount={filteredStations.length} pageSize={12} onPageChange={setStationPage} />}
+
       </div>
 
       <Footer />

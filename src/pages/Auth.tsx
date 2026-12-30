@@ -8,7 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { toast } from "sonner";
 import { Navbar } from "@/components/Navbar";
 import { Lock } from "lucide-react";
-import logo from "@/assets/logo.png";
+import logo from "@/assets/logo-mark.svg";
 
 export default function Auth() {
   const [searchParams] = useSearchParams();
@@ -22,14 +22,8 @@ export default function Auth() {
   const navigate = useNavigate();
 
   const getPostLoginPath = async (userId: string) => {
-    const { data: adminRole } = await supabase
-      .from("user_roles")
-      .select("role")
-      .eq("user_id", userId)
-      .eq("role", "admin")
-      .maybeSingle();
-
-    return adminRole ? "/admin" : "/dashboard";
+    const { data: isAdmin } = await supabase.rpc("has_role", { _user_id: userId, _role: "admin" });
+    return isAdmin ? "/admin" : "/dashboard";
   };
 
   useEffect(() => {
@@ -80,8 +74,13 @@ export default function Auth() {
         const redirectPath = await getPostLoginPath(data.user.id);
         navigate(redirectPath);
       }
-    } catch (error: any) {
-      toast.error(error.message || "An error occurred");
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : "An error occurred";
+      if (message.toLowerCase().includes("failed to fetch")) {
+        toast.error("Cannot reach Supabase. Check VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in .env, then restart npm run dev.");
+      } else {
+        toast.error(message);
+      }
     } finally {
       setLoading(false);
     }
@@ -93,9 +92,7 @@ export default function Auth() {
       <div className="container mx-auto px-4 py-16 flex items-center justify-center">
         <Card className="w-full max-w-md shadow-medium">
           <CardHeader className="text-center space-y-4">
-            <div className="mx-auto w-16 h-16 bg-gradient-hero rounded-full flex items-center justify-center">
-              <img src={logo} alt="LockNGo" className="h-12 w-12" />
-            </div>
+            <img src={logo} alt="LockNGo" className="mx-auto h-16 w-16 rounded-2xl shadow-soft" />
             <CardTitle className="text-2xl">
               {isSignupMode ? "Create Account" : "Welcome Back"}
             </CardTitle>
@@ -170,7 +167,7 @@ export default function Auth() {
                   Already have an account?{" "}
                   <button
                     onClick={() => setIsSignupMode(false)}
-                    className="text-primary font-semibold hover:underline"
+                    className="font-semibold text-foreground hover:text-accent hover:underline"
                   >
                     Login
                   </button>
@@ -180,7 +177,7 @@ export default function Auth() {
                   Don't have an account?{" "}
                   <button
                     onClick={() => setIsSignupMode(true)}
-                    className="text-primary font-semibold hover:underline"
+                    className="font-semibold text-foreground hover:text-accent hover:underline"
                   >
                     Sign Up
                   </button>
